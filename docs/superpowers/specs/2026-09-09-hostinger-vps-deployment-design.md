@@ -1,6 +1,7 @@
 # Hostinger VPS Deployment — Execution Design
 
-**Status:** Approved design, not yet executed.
+**Status:** Approved design, not yet executed. Repo-side facts last re-checked
+2026-10-19; the box itself has not been re-inspected since 2026-09-09.
 
 **On the hostname:** this repository is public, so the VPS hostname is written
 throughout as `$VPS_HOST` rather than spelled out — including inside the Caddyfile
@@ -20,8 +21,9 @@ What goes on the VPS is the **self-hosted Supabase stack** the app syncs against
 Postgres 17, GoTrue, PostgREST, Storage, Kong, and Studio, behind a TLS-terminating
 reverse proxy.
 
-`supabase/migrations/` holds 57 migrations that have never been applied to a real
-remote database — only to ephemeral local and CI Docker stacks. The VPS therefore
+`supabase/migrations/` holds 63 migrations (as of 2026-10-19; the count grows with
+each schema change, so go by the directory, not this number) that have never been
+applied to a real remote database — only to ephemeral local and CI Docker stacks. The VPS therefore
 gets a virgin instance built from those files in order. There is no data migration:
 the abandoned Supabase Cloud project never carried real data.
 
@@ -208,12 +210,20 @@ eas env:set production --scope project --name EXPO_PUBLIC_APP_ENV \
 `env.dev.ts`: `syncIntervalMs` of 30 seconds instead of 5 minutes — a tenfold
 increase in sync traffic from every field device, on mobile data — and
 `enableDebugLogs: true`. The build would work, which is exactly why this would go
-unnoticed.
+unnoticed. CI now guards against this: the `ci/eas-build` job in `ci.yml` refuses
+to build unless all three variables exist in the profile's EAS environment.
 
 Then add `"environment": "production"` to `eas.json`'s `production` profile so
-builds pull these automatically. The existing `main` → `production` Android path in
-`eas-build.yml` needs no other change. EAS environment variables are
-project-scoped, not platform-scoped, so the same values feed iOS builds.
+builds pull these automatically, matching the environment the CI check reads. The
+Android build no longer runs from a separate `eas-build.yml` — that workflow was
+folded into the `ci/eas-build` job in `ci.yml` on 2026-09-17. A push to `main`
+builds the `production` profile and publishes the APK as a GitHub Release tagged
+`v<expo.version>`; it fails if that tag already exists, so `app.json`'s version
+must be bumped before every `main` release. A push to `develop` builds `preview`
+as a pre-release, so the `preview` EAS environment needs the same three variables
+too — decide whether it points at this VPS or stays on a dev backend. EAS
+environment variables are project-scoped, not platform-scoped, so the same values
+feed iOS builds.
 
 **Also before distribution:** remove the debug block at the top of
 `src/services/supabase/client.ts` that logs the Supabase URL and anon-key prefix.
@@ -281,17 +291,18 @@ backup that has never been restored is a hypothesis.
 2. `dig` confirms `$VPS_HOST` resolves to the VPS.
 3. Stack healthy with real generated secrets; `curl https://$VPS_HOST/auth/v1/health`
    returns valid TLS.
-4. Apply all 57 migrations via Phase 4; `supabase migration list` shows every one
+4. Apply every migration in `supabase/migrations/` via Phase 4; `supabase migration list` shows every one
    applied, none missing or out of order.
 5. **Do not run `supabase/seeds/dev/*`.** Those are fake dev inspector accounts.
    Create the first real account by hand through the Studio SSH tunnel: one
    `auth.users` row plus a matching `public.user_accounts` row with
    `role = 'Administrator'` or `'Developer'`.
 6. Confirm `app_config.min_supported_app_version` (currently seeded `1.0.0`) against
-   the version actually shipping — `app.json` is at `1.0.3`.
+   the version actually shipping — `app.json` is at `1.0.4` as of 2026-10-19.
 7. Set the Phase 5 EAS variables, including `EXPO_PUBLIC_APP_ENV`.
-8. Set `"environment": "production"` in `eas.json` and cut an Android build via the
-   existing `main`-branch path.
+8. Set `"environment": "production"` in `eas.json`, bump `expo.version` in
+   `app.json` if its tag is already released, and push to `main` — the
+   `ci/eas-build` job builds the Android APK and publishes it as a GitHub Release.
 9. Cut a matching iOS build if Apple credentials exist. If they do not, iOS
    verification stays blocked — going live Android-only is acceptable, but "works on
    Android" is not evidence about iOS, whose ATS enforcement is stricter.
@@ -309,7 +320,7 @@ backup that has never been restored is a hypothesis.
 |---|---|---|---|
 | 1 | Migrations deploy from GitHub Actions over SSH | Migrations run from an office workstation; Actions workflow deferred | GitHub runners' dynamic IPs are incompatible with the office-IP SSH allowlist |
 | 2 | Backups to Cloudflare R2 / Backblaze B2 via `rclone` from the VPS | Backups pulled by the in-house Windows Server over SFTP | In-house server exists, is always-on with UPS and redundant disks; pull keeps backup credentials off the VPS |
-| 3 | Phase 5 sets `EXPO_PUBLIC_SUPABASE_URL` and `_ANON_KEY` | Also sets `EXPO_PUBLIC_APP_ENV=production` | `env.ts` silently defaults to `development` config otherwise |
+| 3 | Phase 5 sets `EXPO_PUBLIC_SUPABASE_URL` and `_ANON_KEY` | Also sets `EXPO_PUBLIC_APP_ENV=production` | `env.ts` silently defaults to `development` config otherwise. Resolved 2026-10-19: the runbook now sets it too, and CI requires it |
 | 4 | `ufw` allowing 22/80/443 | Both Hostinger's edge firewall and `ufw`, plus loopback-binding every container port | `ufw` alone does not constrain Docker's published ports |
 | 5 | Buy a domain (Phase 0 prerequisite) | Use the provider hostname `$VPS_HOST` | Unblocks go-live; cost recorded below |
 
@@ -321,7 +332,11 @@ cannot be repointed without shipping a new build. Migrating off this VPS, rebuil
 it, or changing providers changes that hostname and **breaks every field device
 until each one is updated**. A domain with an `api.` record makes the same event a
 DNS change. Recommended as the first follow-up after go-live; the Caddyfile and EAS
-variables are the only two places that change.
+variables are the only two places that change. The in-app update check
+(`src/features/updates/checkForUpdate.ts`, added 2026-09-17) softens this but does
+not remove it: it asks the GitHub Releases API, not the VPS, so stranded devices
+still learn a new APK exists — but sync stays broken on each one until an
+inspector installs it.
 
 **Let's Encrypt rate limits on a shared parent domain.** Let's Encrypt caps
 certificates per registered domain per week, determined via the Public Suffix List.
@@ -358,7 +373,7 @@ they are far smaller than the attachments — would close it cheaply.
 | 1 | Key-only login succeeds; root and password login fail; both firewalls show only 22/80/443; **external** scan confirms 5432 and Kong unreachable |
 | 2 | `docker compose ps` all healthy; Postgres image tag matches local dev exactly; `docker/.env` is 600 and contains no demo defaults |
 | 3 | `curl -I https://$VPS_HOST/auth/v1/health` returns valid TLS; Studio unreachable except via tunnel |
-| 4 | `supabase migration list` shows all 57 applied, in order |
+| 4 | `supabase migration list` shows every file in `supabase/migrations/` applied, in order |
 | 5 | `eas env:list --environment production` shows all three variables; a build's `[Supabase] URL:` log resolves the real origin |
 | 6 | A dump lands on the Windows Server unattended; a `pg_restore` of it into a clean container reproduces expected row counts |
 | 8 | End-to-end smoke test passes before any inspector receives a build |

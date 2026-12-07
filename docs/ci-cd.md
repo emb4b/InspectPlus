@@ -7,15 +7,24 @@
 - `ci/lint-typecheck` — `eslint`
 - `ci/test` — `jest` (the same suite `.husky/pre-commit` already runs locally; this is the server-side backstop for a skipped or missing hook)
 - `ci/commitlint` — PR-only, lints commit messages in the PR range
+- `ci/eas-build` — push to `develop` or `main` only, after `ci/lint-typecheck` and `ci/test` pass (details below)
+
+### `ci/eas-build` — the Android build and GitHub Release
+Replaced the separate `eas-build.yml` workflow on 2026-09-17. That workflow
+was triggered by `workflow_run`, which GitHub only registers from the default
+branch's copy of the workflow. `main` was still the bare initial commit, so it
+never ran once. A job inside `ci.yml` gated with `needs:` runs from the pushed
+branch's own copy and gives the same "only build a commit that passed
+lint/test" guarantee.
+
+- `develop` → `preview` profile, published as a **pre-release** tagged `v<expo.version>-dev.<run number>`. One per merge; never becomes "latest".
+- `main` → `production` profile, published as a full release tagged `v<expo.version>`. **Fails if that tag already exists** — bump `expo.version` in `app.json` before every push to `main`, so an APK inspectors already installed is never silently replaced.
+- Before building, refuses to run unless `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` and `EXPO_PUBLIC_APP_ENV` all exist in the EAS environment named after the profile (`eas env:list --environment <profile>`). A build without them bakes in empty strings and force-closes on launch, which is how `v1.0.4-dev.56` shipped.
+- Runs `eas build --wait`, downloads the artifact, and attaches it to the release as `inspectplus.apk`. The stable link `https://github.com/<repo>/releases/latest/download/inspectplus.apk` always points at the newest `main` release, and the in-app update check (`src/features/updates/checkForUpdate.ts`) reads the same releases.
+- Android only for now — iOS has no Apple Developer account/credentials configured yet (see below).
 
 ### `supabase-db.yml` — on push to `develop`/`feature/**`/`hotfix/**` and every PR
 - Starts a local Supabase stack, resets the DB, runs `supabase test db`
-
-### `eas-build.yml` — after `CI` finishes successfully on `develop` or `main`
-- `develop` → `eas build --platform android --profile preview --non-interactive`
-- `main` → `eas build --platform android --profile production --non-interactive`
-- Triggered via `workflow_run` (not a plain `push` trigger) so a build only kicks off once lint/typecheck/test have all passed on that commit.
-- Android only for now — iOS has no Apple Developer account/credentials configured yet (see below).
 
 ## EAS project
 
@@ -42,9 +51,11 @@
    ```bash
    gh secret set EXPO_TOKEN
    ```
-   Without this, `eas-build.yml` will fail at the `eas-cli build` step with an auth error.
+   Without this, `ci/eas-build` fails at its first `eas-cli` step with an auth error.
 
-2. **Android production signing.** `android/app/build.gradle` still points the `release` build type at the debug keystore — fine for local `expo run:android`, not fine for a real Play Store release. Run once, interactively, from a machine logged into the right EAS/Expo account:
+2. **EAS environment variables.** Set the three variables `ci/eas-build` checks for in both the `preview` and `production` EAS environments (`eas env:create --environment <profile> --name <NAME> ...`). Which backend `production` points at is covered in [`production-deployment.md`](production-deployment.md), Phase 5.
+
+3. **Android production signing.** `android/app/build.gradle` still points the `release` build type at the debug keystore — fine for local `expo run:android`, not fine for a real Play Store release. Run once, interactively, from a machine logged into the right EAS/Expo account:
    ```bash
    eas credentials
    ```
@@ -76,5 +87,5 @@ Still deferred, with an explicit trigger to revisit each:
 ## Explicitly not set up yet
 
 - **Store submission** (`eas submit`) — needs an Apple Developer Program membership + App Store Connect API key, and a Google Play Console service account JSON. Neither exists yet. Once they do, add `submit` profiles to `eas.json` and a submit step to the workflow.
-- **iOS builds** — bundle identifier (`com.inspectplus`) is set so the app is ready, but no Apple credentials exist, so `eas-build.yml` doesn't attempt an iOS build. Add `--platform android,ios` (or a separate job) once Apple Developer access exists.
+- **iOS builds** — bundle identifier (`com.inspectplus`) is set so the app is ready, but no Apple credentials exist, so `ci/eas-build` doesn't attempt an iOS build. Add a separate iOS step or job once Apple Developer access exists (its output isn't an APK, so the release step doesn't carry over as-is).
 - **Staging Supabase project** — everything, including CI's `supabase db reset`, currently runs against a local ephemeral stack for tests, but real migrations still go straight to the one production Supabase project. A staging project + promotion workflow is a separate follow-up.

@@ -11,12 +11,12 @@ A Supabase Cloud project was created early on (`mqtutgjhsnchqliwltoy.supabase.co
 ## Known state this plan is built on
 
 - Local dev Postgres major version is **17** (`supabase/config.toml`) — the self-hosted stack's Postgres image must match this exactly, not just "latest 17.x".
-- `supabase/migrations/` holds the full schema/RPC history (54 files as of this writing, oldest `20260422081043_init_inspect_plus_schema.sql`). None have ever been applied to a real remote Postgres — only to ephemeral local/CI Docker stacks (`.github/workflows/supabase-db.yml` resets a throwaway stack per run). **No workflow anywhere pushes migrations to a real database** — Phase 4 below closes that gap.
-- The newest migration seeds `app_config.min_supported_app_version = '1.0.0'`, read by `assertAppVersionSupported` (`src/services/sync/appVersionGate.ts`) on every sync — see [`sync-contract.md`](sync-contract.md)'s Backward Compatibility Rules.
+- `supabase/migrations/` holds the full schema/RPC history (63 files as of 2026-10-19 — go by the directory, not this count — oldest `20260422081043_init_inspect_plus_schema.sql`). None have ever been applied to a real remote Postgres — only to ephemeral local/CI Docker stacks (`.github/workflows/supabase-db.yml` resets a throwaway stack per run). **No workflow anywhere pushes migrations to a real database** — Phase 4 below closes that gap.
+- `20260816060000_create_app_config.sql` seeds `app_config.min_supported_app_version = '1.0.0'`, read by `assertAppVersionSupported` (`src/services/sync/appVersionGate.ts`) on every sync — see [`sync-contract.md`](sync-contract.md)'s Backward Compatibility Rules.
 - A private `attachments` Storage bucket with path-prefix + jurisdiction RLS is provisioned by `20260813020000_create_attachments_storage_bucket.sql` — must exist with these exact policies before any device uploads a photo.
 - `supabase/seeds/dev/*.sql` contains fake dev inspector accounts — **must never run against production**.
 - `src/core/config/env.ts` reads `EXPO_PUBLIC_SUPABASE_URL`/`EXPO_PUBLIC_SUPABASE_ANON_KEY` straight from `process.env`, no fallback. `.env`/`.env.*` are gitignored; `.env.production` is empty and untracked — no secrets live in the repo today.
-- `eas.json`'s `production` profile has no `environment` key yet — a production EAS build today ships with empty Supabase URL/key. See [`ci-cd.md`](ci-cd.md) for the existing CI/build pipeline this plan builds on top of.
+- `eas.json`'s `production` profile has no `environment` key yet. The `ci/eas-build` job in `ci.yml` refuses to build when `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` or `EXPO_PUBLIC_APP_ENV` is missing from the profile's EAS environment, so an APK with an empty Supabase URL/key can no longer ship by accident. See [`ci-cd.md`](ci-cd.md) for the existing CI/build pipeline this plan builds on top of.
 
 ## Phase 0 — Prerequisites to acquire
 
@@ -67,7 +67,7 @@ Nothing below can start until both exist.
 New workflow: `.github/workflows/deploy-migrations.yml`.
 
 - **Reaching Postgres without exposing it publicly:** the GitHub-hosted runner opens an SSH tunnel through the VPS (`webfactory/ssh-agent` + `ssh -L 5432:localhost:5432 deploy@<host> -N &`) using a restricted-deploy-user keypair, then runs the Supabase CLI against `postgresql://postgres:$PROD_DB_PASSWORD@127.0.0.1:5432/postgres`.
-- **Trigger:** `workflow_dispatch` (manual) — migrations are infrequent and high-blast-radius. Layer a GitHub Environment named `production` with a required reviewer as a second gate, mirroring how `eas-build.yml` already gates production builds on branch. Revisit auto-triggering later once there's a track record.
+- **Trigger:** `workflow_dispatch` (manual) — migrations are infrequent and high-blast-radius. Layer a GitHub Environment named `production` with a required reviewer as a second gate, mirroring how the `ci/eas-build` job in `ci.yml` already gates production builds on branch. Revisit auto-triggering later once there's a track record.
 - **Steps:** checkout → `supabase/setup-cli@v1` (same action `supabase-db.yml` already uses) → start tunnel → `npx supabase db push --db-url postgresql://postgres:$PROD_DB_PASSWORD@127.0.0.1:5432/postgres` (idempotent — the CLI tracks its own applied-migrations history) → `npx supabase migration list --db-url ...` logged as a verification step.
 - **New secrets required:** `PROD_SSH_HOST`, `PROD_SSH_USER`, `PROD_SSH_PRIVATE_KEY`, `PROD_DB_PASSWORD`.
 
@@ -77,11 +77,12 @@ Use EAS's own environment-variable system, not `.env.production` — keeps real 
 
 1. `eas env:set production --scope project --name EXPO_PUBLIC_SUPABASE_URL --value https://api.<yourdomain> --visibility plaintext --non-interactive`
 2. `eas env:set production --scope project --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value <anon-key-from-phase-2> --visibility sensitive --non-interactive`
-3. Add `"environment": "production"` to `eas.json`'s `production` profile so the build pulls these automatically. Whether `preview` should point at the same instance or wait for a separate staging instance is deferred, per `ci-cd.md`'s "staging Supabase project" item.
-4. Leave `.env.production` exactly as-is (empty, untracked).
-5. **Platform-agnostic by construction:** EAS environment variables are project/environment-scoped, not platform-scoped — the same values feed both an Android and an iOS build off the same `production` profile.
+3. `eas env:set production --scope project --name EXPO_PUBLIC_APP_ENV --value production --visibility plaintext --non-interactive` — `env.ts` defaults to the development config when this is unset, and CI's `ci/eas-build` job refuses to build without it.
+4. Add `"environment": "production"` to `eas.json`'s `production` profile so the build pulls these automatically. Whether `preview` should point at the same instance or wait for a separate staging instance is deferred, per `ci-cd.md`'s "staging Supabase project" item.
+5. Leave `.env.production` exactly as-is (empty, untracked).
+6. **Platform-agnostic by construction:** EAS environment variables are project/environment-scoped, not platform-scoped — the same values feed both an Android and an iOS build off the same `production` profile.
 
-The existing `eas-build.yml` `main`→`production` path (Android) needs no further changes to produce a binary pointed at the real backend once this is wired. An iOS `production` build isn't in that workflow yet (Apple-credential-gated, see Phase 8) but pulls the same environment values via `eas build --profile production --platform ios` once those credentials exist.
+The existing `main`→`production` Android path — the `ci/eas-build` job in `ci.yml`, which replaced the separate `eas-build.yml` workflow on 2026-09-17 — needs no further changes to produce a binary pointed at the real backend once this is wired. It publishes the APK as a GitHub Release tagged `v<expo.version>` and fails if that tag already exists, so `app.json`'s version must be bumped before each `main` release. An iOS `production` build isn't in that workflow yet (Apple-credential-gated, see Phase 8) but pulls the same environment values via `eas build --profile production --platform ios` once those credentials exist.
 
 ## Phase 6 — Backup & recovery
 
@@ -110,7 +111,7 @@ First activation, not a data migration — but sequencing still matters.
 5. **Do not** run `supabase/seeds/dev/*` against production. Manually create the first real account instead: one `auth.users` row (via the Studio SSH tunnel) + a matching `public.user_accounts` row with `role = 'Administrator'` or `'Developer'`.
 6. Confirm `app_config.min_supported_app_version` matches the version actually shipping for go-live; update via a follow-up SQL statement if it differs.
 7. Add the Phase 4 GitHub Actions secrets and Phase 5 EAS environment variables.
-8. Set `eas.json`'s `production` profile `"environment": "production"` and cut an **Android** build via the existing `main`-branch `eas-build.yml` path.
+8. Set `eas.json`'s `production` profile `"environment": "production"` and cut an **Android** build by pushing to `main` (the `ci/eas-build` job in `ci.yml`).
 9. Cut a matching **iOS** build manually (`eas build --profile production --platform ios`) so the backend gets verified against both platforms before field rollout. Needs Apple Developer credentials for code signing — if those aren't ready, iOS verification stays blocked until they are (same as `ci-cd.md`'s "iOS builds" deferred item). App Store submission is still out of scope; reachability/TLS-compatibility testing is not the same thing and shouldn't be skipped once any signed iOS build is possible (ad-hoc, TestFlight internal testing, or `expo run:ios` against the production URL).
 10. Install both builds on real devices, sign in with the manually created admin account, and run a full sync smoke test on **each platform**: `pull_changes(0)`, create a test establishment + report, push, pull again on a second session — confirms RLS, `push_changes`/`pull_changes`, attachment bucket policies, and that iOS's stricter ATS/TLS enforcement doesn't reject the connection.
 11. Only after both platforms' smoke tests pass, distribute to real inspectors. If iOS credentials aren't ready yet, going live Android-only first is acceptable — just don't treat "works on Android" as proof of iOS compatibility.

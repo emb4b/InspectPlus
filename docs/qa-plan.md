@@ -28,7 +28,7 @@ InspectPlus is used by field inspectors (EMB — Environmental Management Bureau
 | DB / RLS / RPC | `supabase test db` (pgTAP) | Per-entity `pull_changes`/`push_changes` tests, conflict tests for establishments/inspection_reports/survey_reports, RLS tests for jurisdiction scoping, admin/developer visibility, graphql exposure lockdown |
 | Static checks | ESLint, `tsc --noEmit` | Full `src/` |
 | CI gate | `ci.yml`, `supabase-db.yml` | Runs the above on every push/PR to `main`/`develop`/`feature/**`/`hotfix/**` |
-| Release build | `eas-build.yml` | Android only, triggered after CI passes on `develop`/`main` |
+| Release build | `ci/eas-build` job in `ci.yml` | Android only, runs after lint/test pass on a push to `develop` (pre-release) or `main` (release); publishes the APK as a GitHub Release |
 
 **What's conspicuously absent:**
 - No end-to-end / UI automation (no Detox, Maestro, or Playwright-for-mobile equivalent) — everything above `establishmentPersistence`/visibility-logic level is manual today.
@@ -114,7 +114,7 @@ Not formally tracked today. Recommended minimum before field rollout:
 Today's gate, as implemented:
 1. `ci.yml` — install, lint, typecheck, jest, commitlint (PRs).
 2. `supabase-db.yml` — local Supabase stack, `supabase test db`.
-3. On success on `develop`/`main`, `eas-build.yml` produces an Android `preview`/`production` build.
+3. On a push to `develop`/`main` that passes lint and test, the `ci/eas-build` job in `ci.yml` builds an Android `preview`/`production` APK and publishes it as a GitHub pre-release/release.
 
 **What the automated gate does *not* cover:** the entire manual plan in § 3. Recommend treating § 3 as a required sign-off before promoting a `develop` build to `main`, and running the full pass (not a subset) before the first real production go-live (`production-deployment.md` Phase 8, step 10, which already specifies a two-device sync smoke test as part of go-live — QA should own executing that step, not just development).
 
@@ -144,7 +144,7 @@ Ordered roughly by risk:
 
 The project already has two forward-looking docs (`ci-cd.md`, `production-deployment.md`) with explicit "deferred, with a trigger to revisit" items. QA work should track those triggers rather than invent a parallel roadmap:
 
-- **When Apple credentials land** → add iOS to the manual device matrix and to `eas-build.yml`; re-run the full § 3 pass on iOS before it's trusted equally to Android.
+- **When Apple credentials land** → add iOS to the manual device matrix and to the `ci/eas-build` job; re-run the full § 3 pass on iOS before it's trusted equally to Android.
 - **When self-hosted production (Phase 1–8 of `production-deployment.md`) is executed** → QA owns Phase 8 step 10's two-device, two-platform sync smoke test as a formal go-live gate, and should push for a staging instance (§ 8.3) ahead of that, not after.
 - **When a real version has shipped** → begin the contract-tests-pinned-to-shipped-versions work called out in `ci-cd.md`; this converts "backward compatibility" from a documented discipline into an enforced regression suite.
 - **Once the conflict-resolution flow stabilizes** (it's had the most churn of any area — three related commits in recent history) → this is the first and best candidate for introducing E2E automation (Detox or Maestro), specifically the two-device conflict scenario in § 3.5, since it's the hardest class of bug to catch by manual testing alone (requires two physical/virtual devices in a coordinated timing sequence) and the one with the worst failure mode (silent data loss).
