@@ -2,10 +2,11 @@ import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ENV } from '@/src/core/config/env';
 
-// ── Temporary debug — remove before production ────────────────────────────────
-console.log('[Supabase] URL:', ENV.supabaseUrl);
-console.log('[Supabase] Key prefix:', ENV.supabaseAnonKey?.slice(0, 20));
-// ─────────────────────────────────────────────────────────────────────────────
+// Which backend a build talks to, for dev and staging builds only:
+// env.prod.ts turns enableDebugLogs off, so a production APK stays quiet.
+if (ENV.enableDebugLogs) {
+  console.log('[Supabase] URL:', ENV.supabaseUrl);
+}
 
 const AUTH_FETCH_TIMEOUT_MS = 5000;
 
